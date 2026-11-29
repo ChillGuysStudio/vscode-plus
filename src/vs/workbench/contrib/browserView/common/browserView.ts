@@ -508,6 +508,13 @@ export interface IBrowserViewWorkbenchService {
 	createExternalBrowserView(initialUrl: string, openSource?: IntegratedBrowserOpenSource, networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel>;
 
 	/**
+	 * Creates a persistent global-session browser view for the built-in editor-locked
+	 * mini browser. Sessions, cookies, and logins are shared across all VS Code windows
+	 * and survive restarts.
+	 */
+	createMiniBrowserView(initialUrl?: string, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel>;
+
+	/**
 	 * Get an existing browser view for the given ID, or create a new one if it doesn't exist.
 	 * The underlying browser view is not created until the editor is opened or the model is resolved.
 	 */

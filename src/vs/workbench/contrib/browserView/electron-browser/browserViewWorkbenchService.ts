@@ -246,7 +246,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			}
 			if (event.type === 'created') {
 				const e = event.data;
-				if (e.info.presentation === BrowserViewPresentation.Unlisted) {
+				if (e.info.presentation !== BrowserViewPresentation.Listed) {
 					return;
 				}
 				this._createModel(reviveBrowserViewInfo(e.info, screenshots[0]), e.initialUrl ?? this._known.get(e.info.id)?.url);
@@ -573,6 +573,32 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			model.dispose();
 			throw error;
 		}
+	}
+
+	async createMiniBrowserView(initialUrl?: string, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel> {
+		await this._updateWindowConfiguration();
+		if (this._store.isDisposed) {
+			throw new CancellationError();
+		}
+		const info = await this._browserViewService.getOrCreateBrowserView(generateUuid(), {
+			host: { windowId: this._mainWindowId },
+			owner: { type: 'user' },
+			presentation: BrowserViewPresentation.MiniBrowser,
+			session: { scope: BrowserViewStorageScope.Global },
+			initialAudiences: [],
+		});
+		if (this._store.isDisposed) {
+			await this._browserViewService.destroyBrowserView(info.id);
+			throw new CancellationError();
+		}
+		const model = this._createModel(info, undefined, false);
+		onCreated?.(model);
+		if (initialUrl) {
+			void model.loadURL(initialUrl).catch(error => {
+				this.logService.warn(`[BrowserViewWorkbenchService] Mini browser initial navigation failed for ${initialUrl}`, error);
+			});
+		}
+		return model;
 	}
 
 	getOrCreateLazy(data: IBrowserEditorInputData): BrowserEditorInput {
@@ -956,6 +982,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		return this._browserViewService.updateWindowConfiguration(this._mainWindowId, {
 			theme: this._getTheme(),
 			keybindings: this._getKeybindings(),
+			miniBrowserToggleDispatchChords: this._getMiniBrowserToggleDispatchChords(),
 			aiFeaturesDisabled: !this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled),
 			userAgent: this._getUserAgent(),
 			maxHistoryEntries: this.configurationService.getValue<number>(BrowserMaxHistoryEntriesSettingId),
@@ -1013,6 +1040,19 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			}
 		}
 		return keybindings;
+	}
+
+	private _getMiniBrowserToggleDispatchChords(): string[] {
+		const chords: string[] = [];
+		for (const binding of this.keybindingService.lookupKeybindings('workbench.action.miniBrowser.toggle')) {
+			if (!binding.hasMultipleChords()) {
+				const dispatch = binding.getDispatchChords()[0];
+				if (dispatch) {
+					chords.push(dispatch);
+				}
+			}
+		}
+		return chords;
 	}
 
 	private _getTheme(): IBrowserViewTheme {

@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork, toCleanBrowserUserAgent } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
@@ -370,6 +370,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const didThemeChange = !equals(oldConfig?.theme, config.theme);
 		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
 		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
+		const didToggleChordsChange = !equals(oldConfig?.miniBrowserToggleDispatchChords, config.miniBrowserToggleDispatchChords);
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -380,7 +381,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					view.inspector.setTheme(config.theme);
 				}
 				if (didUserAgentChange) {
-					view.emulator.setBaseUserAgent(config.userAgent);
+					view.emulator.setBaseUserAgent(config.userAgent ?? (view.presentation === BrowserViewPresentation.MiniBrowser ? toCleanBrowserUserAgent(view.emulator.defaultUserAgent) : undefined));
+				}
+				if (didToggleChordsChange) {
+					view.setPriorityKeyDispatchChords(config.miniBrowserToggleDispatchChords);
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -467,11 +471,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		);
 		this.browserViews.set(id, view);
 		view.presentation = presentation;
+		view.setPriorityKeyDispatchChords(windowConfiguration?.miniBrowserToggleDispatchChords);
 		if (windowConfiguration?.theme) {
 			view.inspector.setTheme(windowConfiguration.theme);
 		}
 		if (windowConfiguration?.userAgent) {
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
+		} else if (presentation === BrowserViewPresentation.MiniBrowser) {
+			view.emulator.setBaseUserAgent(toCleanBrowserUserAgent(view.emulator.defaultUserAgent));
 		}
 
 		Event.once(view.onDidClose)(() => {

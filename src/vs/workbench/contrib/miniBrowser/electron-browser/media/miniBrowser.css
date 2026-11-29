@@ -1,0 +1,377 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Ensure the editor part establishes the positioning context for the editor-locked mini browser */
+.monaco-workbench .part.editor {
+	position: relative;
+}
+
+.mini-browser-floating-window {
+	position: absolute;
+	display: none;
+	flex-direction: column;
+	box-sizing: border-box;
+	z-index: 100;
+	border-radius: var(--vscode-cornerRadius-large, 8px);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, rgba(128, 128, 128, 0.35)));
+	background-color: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	box-shadow: 0 8px 28px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.38));
+	overflow: visible;
+	user-select: none;
+}
+
+.mini-browser-floating-window.visible {
+	display: flex;
+}
+
+.mini-browser-floating-window.focused {
+	border-color: var(--vscode-focusBorder);
+}
+
+.mini-browser-floating-window.interacting {
+	user-select: none;
+}
+
+/* Header / drag bar */
+.mini-browser-header {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	height: 30px;
+	padding: 0 5px;
+	flex-shrink: 0;
+	box-sizing: border-box;
+	border-top-left-radius: calc(var(--vscode-cornerRadius-large, 8px) - 1px);
+	border-top-right-radius: calc(var(--vscode-cornerRadius-large, 8px) - 1px);
+	border-bottom: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
+	background-color: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editorWidget-background));
+	cursor: grab;
+}
+
+.mini-browser-floating-window.dragging .mini-browser-header {
+	cursor: grabbing;
+}
+
+.mini-browser-grip {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 14px;
+	height: 22px;
+	flex-shrink: 0;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.7;
+	pointer-events: none;
+}
+
+.mini-browser-grip .codicon {
+	font-size: 13px;
+}
+
+.mini-browser-nav-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.mini-browser-nav-button .codicon {
+	font-size: 14px;
+}
+
+.mini-browser-nav-button:hover:not(:disabled) {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.mini-browser-nav-button:active:not(:disabled) {
+	background-color: var(--vscode-toolbar-activeBackground, var(--vscode-toolbar-hoverBackground));
+}
+
+.mini-browser-nav-button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.mini-browser-nav-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+/* URL bar */
+.mini-browser-url-form {
+	flex: 1;
+	min-width: 60px;
+	display: flex;
+	align-items: center;
+	margin: 0 2px;
+}
+
+.mini-browser-url-input {
+	width: 100%;
+	height: 22px;
+	padding: 0 7px;
+	box-sizing: border-box;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	background-color: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font-family: inherit;
+	font-size: 11.5px;
+	line-height: 20px;
+	outline: none;
+	text-overflow: ellipsis;
+	user-select: text;
+}
+
+.mini-browser-url-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.mini-browser-url-input:focus {
+	border-color: var(--vscode-focusBorder);
+}
+
+/* Hide secondary zoom controls when window is ultra-narrow */
+.mini-browser-floating-window.compact .mini-browser-zoom-button {
+	display: none;
+}
+
+/* Subtle loading progress bar along header bottom */
+.mini-browser-loading-bar {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: -1px;
+	height: 2px;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 150ms ease;
+}
+
+.mini-browser-loading-bar.loading {
+	opacity: 1;
+}
+
+.mini-browser-loading-bar::after {
+	content: '';
+	position: absolute;
+	top: 0;
+	left: -40%;
+	width: 40%;
+	height: 100%;
+	background-color: var(--vscode-progressBar-background, #0e70c0);
+	animation: mini-browser-loading-slide 1.1s infinite ease-in-out;
+}
+
+@keyframes mini-browser-loading-slide {
+	0% {
+		left: -40%;
+	}
+	100% {
+		left: 100%;
+	}
+}
+
+/* Browser content viewport */
+.mini-browser-viewport {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	width: 100%;
+	overflow: hidden;
+	outline: none;
+	background-color: var(--vscode-editor-background);
+	border-bottom-left-radius: calc(var(--vscode-cornerRadius-large, 8px) - 1px);
+	border-bottom-right-radius: calc(var(--vscode-cornerRadius-large, 8px) - 1px);
+}
+
+.mini-browser-viewport .browser-placeholder-screenshot {
+	position: absolute;
+	inset: 0;
+	background-image: none;
+	background-size: 100% 100%;
+	background-repeat: no-repeat;
+	background-position: top left;
+	pointer-events: none;
+}
+
+.mini-browser-floating-window.interacting .mini-browser-viewport .browser-placeholder-screenshot {
+	background-size: cover;
+}
+
+.mini-browser-viewport .browser-overlay-paused {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+	color: var(--vscode-foreground);
+	background-color: color-mix(in srgb, var(--vscode-editor-background) 20%, transparent);
+	opacity: 0;
+	visibility: hidden;
+	transition: opacity 150ms ease-in;
+}
+
+.mini-browser-viewport .browser-overlay-paused.visible {
+	opacity: 1;
+	visibility: visible;
+}
+
+.mini-browser-viewport .browser-overlay-paused.show-message {
+	background-color: color-mix(in srgb, var(--vscode-editor-background) 65%, transparent);
+}
+
+.mini-browser-viewport .browser-overlay-paused-message {
+	padding: 10px 14px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-editorWidget-border);
+	background-color: var(--vscode-editor-background);
+	max-width: 88%;
+	text-align: center;
+	display: none;
+}
+
+.mini-browser-viewport .browser-overlay-paused.show-message .browser-overlay-paused-message {
+	display: block;
+}
+
+.mini-browser-viewport .browser-overlay-paused-heading {
+	font-size: 12px;
+	font-weight: 600;
+	margin-bottom: 4px;
+}
+
+.mini-browser-viewport .browser-overlay-paused-detail {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* Error overlay */
+.mini-browser-error-overlay {
+	position: absolute;
+	inset: 0;
+	display: none;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 16px;
+	text-align: center;
+	background-color: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+	z-index: 5;
+}
+
+.mini-browser-error-overlay.visible {
+	display: flex;
+}
+
+.mini-browser-error-title {
+	font-size: 12.5px;
+	font-weight: 600;
+}
+
+.mini-browser-error-detail {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	word-break: break-word;
+	max-width: 100%;
+}
+
+.mini-browser-error-retry {
+	padding: 4px 12px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font-size: 11.5px;
+	cursor: pointer;
+}
+
+.mini-browser-error-retry:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+/* 8-direction resize handles */
+.mini-browser-resize-handle {
+	position: absolute;
+	z-index: 15;
+}
+
+.mini-browser-resize-handle.resize-n {
+	top: -3px;
+	left: 8px;
+	right: 8px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.mini-browser-resize-handle.resize-s {
+	bottom: -3px;
+	left: 8px;
+	right: 8px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.mini-browser-resize-handle.resize-e {
+	right: -3px;
+	top: 8px;
+	bottom: 8px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.mini-browser-resize-handle.resize-w {
+	left: -3px;
+	top: 8px;
+	bottom: 8px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.mini-browser-resize-handle.resize-ne {
+	top: -4px;
+	right: -4px;
+	width: 12px;
+	height: 12px;
+	cursor: nesw-resize;
+}
+
+.mini-browser-resize-handle.resize-nw {
+	top: -4px;
+	left: -4px;
+	width: 12px;
+	height: 12px;
+	cursor: nwse-resize;
+}
+
+.mini-browser-resize-handle.resize-se {
+	bottom: -4px;
+	right: -4px;
+	width: 12px;
+	height: 12px;
+	cursor: nwse-resize;
+}
+
+.mini-browser-resize-handle.resize-sw {
+	bottom: -4px;
+	left: -4px;
+	width: 12px;
+	height: 12px;
+	cursor: nesw-resize;
+}

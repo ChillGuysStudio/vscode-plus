@@ -160,6 +160,12 @@ export interface IBrowserViewWindowConfiguration {
 	readonly theme: IBrowserViewTheme;
 	/** Map of command ID to accelerator label for context menus. */
 	readonly keybindings: { [commandId: string]: string };
+	/**
+	 * Single-chord keybinding dispatch strings (e.g. `shift+alt+meta+B`) that
+	 * mini browser views intercept directly in `before-input-event` so webpages
+	 * cannot swallow toggle shortcuts.
+	 */
+	readonly miniBrowserToggleDispatchChords?: readonly string[];
 
 	/** Whether AI features are disabled for this window. */
 	readonly aiFeaturesDisabled?: boolean;
@@ -321,6 +327,18 @@ export interface IBrowserViewHost {
 export const enum BrowserViewPresentation {
 	Listed = 'listed',
 	Unlisted = 'unlisted',
+	MiniBrowser = 'miniBrowser',
+}
+
+/**
+ * Strips application and Electron tokens from a Chromium user-agent string so
+ * authentication providers (such as Google OAuth) recognize the mini browser
+ * as a standard Chromium browser.
+ */
+export function toCleanBrowserUserAgent(userAgent: string): string {
+	return userAgent
+		.replace(/(?<prefix>KHTML, like Gecko\))\s+.*?(?<chrome>Chrome\/)/, '$<prefix> $<chrome>')
+		.replace(/\s+Electron\/\S+/, '');
 }
 
 /**

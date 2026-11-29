@@ -36,6 +36,8 @@ const OVERLAY_DEFINITIONS: ReadonlyArray<{ className: string; type: BrowserOverl
 	// The markup of a screenshot covers pages like a dialog.
 	{ className: 'screenshot-annotation-editor', type: BrowserOverlayType.Dialog },
 	{ className: 'part-grid-motion', type: BrowserOverlayType.Unknown },
+	// Built-in floating mini browser sits above editor content (including underlying browser editors)
+	{ className: 'mini-browser-floating-window', type: BrowserOverlayType.Unknown },
 	// Context view is very generic, so treat the content as unknown
 	{ className: 'context-view', type: BrowserOverlayType.Unknown }
 ];

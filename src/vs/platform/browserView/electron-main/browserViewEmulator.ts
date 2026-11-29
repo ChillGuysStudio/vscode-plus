@@ -53,6 +53,10 @@ export class BrowserViewEmulator extends Disposable {
 		return this._device;
 	}
 
+	get defaultUserAgent(): string {
+		return this._defaultUserAgent;
+	}
+
 	get emulatedScaleFactor(): number {
 		if (!this._lastLayout) {
 			return 1;

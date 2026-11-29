@@ -631,6 +631,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/miniBrowser",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/canvases",
 			"project": "vscode-workbench"
 		},

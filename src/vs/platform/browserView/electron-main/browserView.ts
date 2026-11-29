@@ -22,7 +22,7 @@ import { BrowserSession } from './browserSession.js';
 import { IBrowserHistoryItemHandle } from '../common/browserHistory.js';
 import { ISerializedBrowserPermissionsSnapshot, PermissionCategory } from '../common/browserPermissions.js';
 import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
-import { SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../../base/common/keyCodes.js';
+import { EVENT_KEY_CODE_MAP, KeyCodeUtils, SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../../base/common/keyCodes.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { logBrowserOpen } from '../common/browserViewTelemetry.js';
 import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
@@ -78,6 +78,7 @@ export class BrowserView extends Disposable {
 
 	private _wantsVisibility = false;
 	private _hasBeenLaidOut = false;
+	private _priorityKeyDispatchChords: ReadonlySet<string> = new Set();
 
 	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
 	private readonly _consoleLogs: string[] = [];
@@ -211,6 +212,34 @@ export class BrowserView extends Disposable {
 		this._ownerWindow.win?.contentView.addChildView(this._view);
 
 		this._view.webContents.setWindowOpenHandler((details) => {
+			if (this.presentation === BrowserViewPresentation.MiniBrowser) {
+				const isWebUrl = matchesSomeScheme(details.url, Schemas.http, Schemas.https);
+				const isBlankPopup = details.url === '' || details.url === 'about:blank';
+				if (details.disposition === 'new-window' && (isWebUrl || isBlankPopup) && this.consumeUserGesture()) {
+					return {
+						action: 'allow',
+						outlivesOpener: false,
+						overrideBrowserWindowOptions: {
+							width: 520,
+							height: 680,
+							autoHideMenuBar: true,
+							webPreferences: {
+								session: this.session.electronSession,
+								sandbox: true,
+								contextIsolation: true,
+								nodeIntegration: false,
+							}
+						}
+					};
+				}
+				if (isWebUrl && this.consumeUserGesture()) {
+					void this.loadURL(details.url).catch(error => {
+						this.logService.error('Failed to open link in mini browser', error);
+					});
+				}
+				return { action: 'deny' };
+			}
+
 			const { action, consumeUserGesture } = getBrowserViewPopupAction(this.presentation, details.url, this.hasRecentUserGesture(), this.session.network !== undefined, !this._ownerWindow.config?.isSessionsWindow);
 			if (action !== 'integrated') {
 				if (consumeUserGesture) {
@@ -262,6 +291,12 @@ export class BrowserView extends Disposable {
 				// We want the standard browser behavior as opposed to Electron's default of closing the new window when the parent is closed
 				outlivesOpener: true
 			};
+		});
+
+		this._view.webContents.on('did-create-window', childWindow => {
+			if (this.presentation === BrowserViewPresentation.MiniBrowser && !childWindow.isDestroyed()) {
+				childWindow.webContents.setUserAgent(this._view.webContents.getUserAgent());
+			}
 		});
 
 		this._view.webContents.on('context-menu', (_event, params) => {
@@ -554,27 +589,33 @@ export class BrowserView extends Disposable {
 			webContents.devToolsWebContents?.ipc.on('vscode:browserView:keydown', onCommandKeydown);
 		});
 
-		// If the page won't be able to handle events, forward key down events directly.
+		// If the page won't be able to handle events — or if the user pressed a priority
+		// mini-browser toggle shortcut — forward key down events directly.
 		webContents.on('before-input-event', (event, input) => {
 			if (input.type !== 'keyDown') {
 				return;
 			}
 
-			const pageIsAvailable = this._view.getVisible()
-				&& !webContents.isCrashed()
-				&& !this.debugger.isPaused;
-			if (pageIsAvailable) {
-				return;
-			}
+			const eventKeyCode = SCAN_CODE_STR_TO_EVENT_KEY_CODE[input.code] || 0;
+			const isPriorityMiniBrowserKey = this.presentation === BrowserViewPresentation.MiniBrowser
+				&& this._matchesPriorityKey(input, eventKeyCode);
 
-			// This logic should mirror that in preload-browserView.ts.
-			if (!(input.control || input.alt || input.meta) && input.key.length === 1) {
-				return;
+			if (!isPriorityMiniBrowserKey) {
+				const pageIsAvailable = this._view.getVisible()
+					&& !webContents.isCrashed()
+					&& !this.debugger.isPaused;
+				if (pageIsAvailable) {
+					return;
+				}
+
+				// This logic should mirror that in preload-browserView.ts.
+				if (!(input.control || input.alt || input.meta) && input.key.length === 1) {
+					return;
+				}
 			}
 
 			event.preventDefault();
 
-			const eventKeyCode = SCAN_CODE_STR_TO_EVENT_KEY_CODE[input.code] || 0;
 			this._onDidKeyCommand.fire({
 				key: input.key,
 				keyCode: eventKeyCode,
@@ -856,7 +897,43 @@ export class BrowserView extends Disposable {
 
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
+			this._bringToFrontIfMiniBrowser();
 			this._view.setVisible(true);
+		}
+	}
+
+	setPriorityKeyDispatchChords(chords: readonly string[] | undefined): void {
+		this._priorityKeyDispatchChords = new Set(chords ?? []);
+	}
+
+	private _matchesPriorityKey(input: Electron.Input, eventKeyCode: number): boolean {
+		if (this._priorityKeyDispatchChords.size === 0 || !eventKeyCode) {
+			return false;
+		}
+		const keyCode = EVENT_KEY_CODE_MAP[eventKeyCode];
+		if (!keyCode) {
+			return false;
+		}
+		let dispatch = '';
+		if (input.control) {
+			dispatch += 'ctrl+';
+		}
+		if (input.shift) {
+			dispatch += 'shift+';
+		}
+		if (input.alt) {
+			dispatch += 'alt+';
+		}
+		if (input.meta) {
+			dispatch += 'meta+';
+		}
+		dispatch += KeyCodeUtils.toString(keyCode);
+		return this._priorityKeyDispatchChords.has(dispatch);
+	}
+
+	private _bringToFrontIfMiniBrowser(): void {
+		if (this.presentation === BrowserViewPresentation.MiniBrowser && this._currentWindow?.win && !this._currentWindow.win.isDestroyed()) {
+			this._currentWindow.win.contentView.addChildView(this._view);
 		}
 	}
 
@@ -885,6 +962,9 @@ export class BrowserView extends Disposable {
 		}
 
 		if (this._hasBeenLaidOut || !visible) {
+			if (visible) {
+				this._bringToFrontIfMiniBrowser();
+			}
 			this._view.setVisible(visible);
 		}
 
