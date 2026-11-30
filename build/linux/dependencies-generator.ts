@@ -70,9 +70,14 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 	// Generate the dependencies.
 	let dependencies: Set<string>[];
 	if (packageType === 'deb') {
-		const chromiumSysroot = await getChromiumSysroot(arch as DebianArchString);
-		const vscodeSysroot = await getVSCodeSysroot(arch as DebianArchString);
-		dependencies = generatePackageDepsDebian(existingFiles, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
+		try {
+			const chromiumSysroot = await getChromiumSysroot(arch as DebianArchString);
+			const vscodeSysroot = await getVSCodeSysroot(arch as DebianArchString);
+			dependencies = generatePackageDepsDebian(existingFiles, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
+		} catch (err) {
+			console.warn('Falling back to reference Debian dependencies:', err);
+			return debianGeneratedDeps[arch as DebianArchString];
+		}
 	} else {
 		dependencies = generatePackageDepsRpm(existingFiles);
 	}
