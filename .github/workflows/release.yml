@@ -162,9 +162,85 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-win32-x64:
+    name: Windows x64 (User Setup, System Setup, ZIP)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Add Windows SDK signtool to PATH
+        shell: pwsh
+        run: |
+          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if ($st) {
+            Write-Host "Found signtool: $($st.FullName)"
+            $st.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Restore pnpm store cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/pnpm/store
+          key: release-pnpm-win32-x64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: release-pnpm-win32-x64-
+
+      - name: Install dependencies and build Windows x64
+        shell: pwsh
+        env:
+          VSCODE_ARCH: x64
+          npm_config_arch: x64
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          for ($i = 1; $i -le 3; $i++) {
+            pnpm install --frozen-lockfile
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { exit 1 }
+            Write-Host "Retrying pnpm install ($i)..."
+          }
+          pnpm run download-builtin-extensions
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run gulp vscode-win32-x64-min
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run gulp vscode-win32-x64-user-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run gulp vscode-win32-x64-system-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect Windows x64 artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item ".build\win32-x64\user-setup\VSCodeSetup.exe" "release-assets\VSCodeUserSetup-x64.exe"
+          Copy-Item ".build\win32-x64\system-setup\VSCodeSetup.exe" "release-assets\VSCodeSetup-x64.exe"
+          7z a -tzip "release-assets\VSCode-win32-x64.zip" "..\VSCode-win32-x64\*"
+          Get-ChildItem release-assets
+
+      - name: Upload Windows x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: win32-x64
+          path: release-assets/*
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [build-linux-x64, build-darwin-arm64]
+    needs: [build-linux-x64, build-darwin-arm64, build-win32-x64]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
