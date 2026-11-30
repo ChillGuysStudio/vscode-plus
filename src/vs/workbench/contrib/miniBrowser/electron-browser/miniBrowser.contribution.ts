@@ -6,7 +6,7 @@
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
-import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -44,7 +44,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[MiniBrowserShowStatusBarSettingId]: {
 			type: 'boolean',
-			default: true,
+			default: false,
 			description: localize('miniBrowser.showStatusBarItem.description', "Controls whether a compact toggle icon for the built-in Mini Browser is shown in the status bar."),
 			scope: ConfigurationScope.APPLICATION,
 		}
@@ -67,13 +67,6 @@ registerAction2(class ToggleMiniBrowserAction extends Action2 {
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyMod.Alt | KeyCode.KeyB,
 				weight: KeybindingWeight.WorkbenchContrib,
 			},
-			menu: [
-				{
-					id: MenuId.MenubarViewMenu,
-					group: '2_appearance',
-					order: 100,
-				}
-			]
 		});
 	}
 
@@ -323,7 +316,7 @@ class MiniBrowserStatusBarContribution extends Disposable implements IWorkbenchC
 	}
 
 	private _update(): void {
-		const enabled = this.configurationService.getValue<boolean>(MiniBrowserShowStatusBarSettingId) !== false;
+		const enabled = this.configurationService.getValue<boolean>(MiniBrowserShowStatusBarSettingId) === true;
 		if (!enabled) {
 			this._statusEntry.clear();
 			return;
