@@ -180,14 +180,7 @@ export class BrowserViewEmulator extends Disposable {
 			await this.browser.debugger.sendCommandRaw('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
 			if (this.device !== device || emitTouchEventsForMouse !== this._shouldEmitTouchEventsForMouse) { return; } // Bail if emulation changed while we were awaiting
 
-			const mediaFeatures: Array<{ name: string; value: string }> = [];
-			if (this._device) {
-				mediaFeatures.push({ name: 'pointer', value: mobile ? 'coarse' : 'fine' });
-			}
-			if (this.browser.darkMode) {
-				mediaFeatures.push({ name: 'prefers-color-scheme', value: 'dark' });
-			}
-			await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features: mediaFeatures });
+			await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features: this._device ? [{ name: 'pointer', value: mobile ? 'coarse' : 'fine' }] : [] });
 			if (this.device !== device || emitTouchEventsForMouse !== this._shouldEmitTouchEventsForMouse) { return; } // Bail if emulation changed while we were awaiting
 
 			await this.browser.debugger.sendCommandRaw('Emulation.setEmitTouchEventsForMouse', { enabled: emitTouchEventsForMouse });

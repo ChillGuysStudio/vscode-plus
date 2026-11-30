@@ -167,8 +167,8 @@ export interface IBrowserViewWindowConfiguration {
 	 */
 	readonly miniBrowserToggleDispatchChords?: readonly string[];
 	/**
-	 * Whether mini browser views render webpages in dark mode (`prefers-color-scheme: dark`
-	 * plus Chromium's automatic dark mode for light-only pages). Defaults to `true`.
+	 * Whether mini browser views use a dark surface background (`#1e1e1e`) and dark
+	 * chrome without attaching the CDP debugger. Defaults to `true`.
 	 */
 	readonly miniBrowserDarkMode?: boolean;
 

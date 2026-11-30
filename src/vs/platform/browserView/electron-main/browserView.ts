@@ -185,12 +185,7 @@ export class BrowserView extends Disposable {
 		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
 		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
 		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
-		this._view.webContents.on('dom-ready', () => {
-			this._updateBackgroundThrottling();
-			if (this._darkMode) {
-				void this._applyDarkMode();
-			}
-		});
+		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
 		if (this.session.network) {
 			this._view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 		}
@@ -570,10 +565,6 @@ export class BrowserView extends Disposable {
 			void this._view.webContents.setVisualZoomLevelLimits(1, 3).catch(error => {
 				this.logService.error('Failed to set visual zoom level limits for browser view webContents.', error);
 			});
-
-			if (this._darkMode) {
-				void this._applyDarkMode();
-			}
 		});
 
 		webContents.on('select-bluetooth-device', (event, devices, callback) => {
@@ -919,33 +910,10 @@ export class BrowserView extends Disposable {
 		this._priorityKeyDispatchChords = new Set(chords ?? []);
 	}
 
-	get darkMode(): boolean {
-		return this._darkMode;
-	}
-
 	setDarkMode(enabled: boolean): void {
 		this._darkMode = enabled;
 		if (!this._isDisposed && !this._view.webContents.isDestroyed()) {
 			this._view.setBackgroundColor(enabled ? '#1e1e1e' : '#FFFFFF');
-			void this._applyDarkMode();
-		}
-	}
-
-	private async _applyDarkMode(): Promise<void> {
-		if (this._isDisposed || this._view.webContents.isDestroyed()) {
-			return;
-		}
-		const enabled = this._darkMode;
-		try {
-			await this.debugger.sendCommandRaw('Emulation.setEmulatedMedia', {
-				features: enabled ? [{ name: 'prefers-color-scheme', value: 'dark' }] : []
-			});
-			if (this._isDisposed || this._view.webContents.isDestroyed() || this._darkMode !== enabled) {
-				return;
-			}
-			await this.debugger.sendCommandRaw('Emulation.setAutoDarkModeOverride', { enabled });
-		} catch (error) {
-			this.logService.warn('Failed to apply dark mode to browser view', error);
 		}
 	}
 
