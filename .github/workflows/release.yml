@@ -82,8 +82,10 @@ jobs:
           pnpm run typecheck-client
           pnpm run download-builtin-extensions
           pnpm run gulp vscode-linux-x64-min
-          pnpm run gulp vscode-linux-x64-prepare-rpm vscode-linux-x64-build-rpm
-          pnpm run gulp vscode-linux-x64-prepare-deb vscode-linux-x64-build-deb
+          pnpm run gulp vscode-linux-x64-prepare-rpm
+          pnpm run gulp vscode-linux-x64-build-rpm
+          pnpm run gulp vscode-linux-x64-prepare-deb
+          pnpm run gulp vscode-linux-x64-build-deb
 
       - name: Collect Linux x64 artifacts
         run: |
@@ -215,6 +217,8 @@ jobs:
           pnpm run download-builtin-extensions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm run gulp vscode-win32-x64-min
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run gulp vscode-win32-x64-inno-updater
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm run gulp vscode-win32-x64-user-setup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
