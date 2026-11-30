@@ -35,26 +35,34 @@ trap 'rm -rf "$TMPDIR"' EXIT
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
+run_sudo() {
+  if [ -r /dev/tty ]; then
+    sudo "$@" </dev/tty
+  else
+    sudo "$@"
+  fi
+}
+
 case "${OS}:${ARCH}" in
   Linux:x86_64)
     if command -v dnf >/dev/null 2>&1 || command -v rpm >/dev/null 2>&1; then
       IFS=$'\t' read -r NAME URL < <(pick_asset '\.rpm$')
       echo "Downloading ${NAME}..."
       curl -fSL -o "${TMPDIR}/${NAME}" "$URL"
-      if rpm -q code >/dev/null 2>&1; then
-        echo "Replacing existing code RPM..."
-        sudo rpm -e --nodeps code || true
+      if [ -f /etc/yum.repos.d/vscode.repo ]; then
+        echo "Removing upstream Microsoft vscode.repo so dnf won't overwrite your build..."
+        run_sudo rm -f /etc/yum.repos.d/vscode.repo
       fi
       if command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y "${TMPDIR}/${NAME}"
+        run_sudo dnf install -y --nogpgcheck --allowerasing "${TMPDIR}/${NAME}"
       else
-        sudo rpm -Uvh --replacepkgs "${TMPDIR}/${NAME}"
+        run_sudo rpm -Uvh --replacepkgs --oldpackage "${TMPDIR}/${NAME}"
       fi
     elif command -v apt-get >/dev/null 2>&1 || command -v dpkg >/dev/null 2>&1; then
       IFS=$'\t' read -r NAME URL < <(pick_asset '\.deb$')
       echo "Downloading ${NAME}..."
       curl -fSL -o "${TMPDIR}/${NAME}" "$URL"
-      sudo apt-get install -y --allow-downgrades "${TMPDIR}/${NAME}"
+      run_sudo apt-get install -y --allow-downgrades "${TMPDIR}/${NAME}"
     else
       IFS=$'\t' read -r NAME URL < <(pick_asset 'VSCode-linux-x64\.tar\.gz$')
       echo "Downloading ${NAME}..."
