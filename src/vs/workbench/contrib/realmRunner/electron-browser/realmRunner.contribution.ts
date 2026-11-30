@@ -8,6 +8,7 @@ import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, markAsSingleton } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/resources.js';
+import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
@@ -24,6 +25,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
+import { ILocalJob, IRealmRunnerLocalService, REALM_RUNNER_LOCAL_CHANNEL } from '../../../../platform/realmRunner/common/realmRunnerLocal.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
@@ -33,6 +35,8 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { Agent, AgentInfo, AGENTS, ApiError, Gateway, Job, Links, Prefs, RealmRunnerApi, USER_RE } from '../common/realmRunnerApi.js';
+
+type RunnerMode = 'remote' | 'local';
 
 const KEY_SECRET = 'realmRunner.accessKey';
 const BLANK_STATUS = '\u00A0\u00A0\u00A0\u00A0';
@@ -49,6 +53,8 @@ const COMMAND_CHOOSE_AGENT = 'realmRunner.chooseAgent';
 const COMMAND_CHOOSE_MODEL = 'realmRunner.chooseModel';
 const COMMAND_EDIT_INSTRUCTION = 'realmRunner.editInstruction';
 const COMMAND_TOGGLE_ASK_INSTRUCTION = 'realmRunner.toggleAskInstruction';
+const COMMAND_TOGGLE_MODE = 'realmRunner.toggleMode';
+const COMMAND_SETUP_LOCAL = 'realmRunner.setupLocal';
 const COMMAND_OPEN_SETTINGS = 'realmRunner.openSettings';
 const COMMAND_STATUS_CLICK = 'realmRunner.statusClick';
 
@@ -78,7 +84,7 @@ function jobOutput(job: Job) {
 	return job.outputs.find(o => o.name.endsWith('.lean')) ?? job.outputs[0] ?? null;
 }
 
-function jobIcon(job: Job): string {
+function remoteJobIcon(job: Job): string {
 	if (job.state === 'queued') {
 		return '$(clock)';
 	}
@@ -86,6 +92,19 @@ function jobIcon(job: Job): string {
 		return '$(wrench)';
 	}
 	if (job.state === 'done' && jobOutput(job)) {
+		return '$(check)';
+	}
+	return '$(close)';
+}
+
+function localJobIcon(job: ILocalJob): string {
+	if (job.state === 'waiting_connection') {
+		return '$(clock)';
+	}
+	if (job.state === 'running') {
+		return '$(wrench)';
+	}
+	if (job.state === 'done') {
 		return '$(check)';
 	}
 	return '$(close)';
@@ -104,6 +123,8 @@ interface IRealmRunnerService {
 	chooseModel(known?: AgentInfo): Promise<void>;
 	editInstruction(): Promise<void>;
 	toggleAskInstruction(): Promise<void>;
+	toggleMode(): Promise<void>;
+	setupLocal(): Promise<void>;
 	copyReadyResult(): Promise<void>;
 }
 
@@ -114,11 +135,21 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly api: RealmRunnerApi;
+	private readonly localService: IRealmRunnerLocalService;
 	private statusEntry: IStatusbarEntryAccessor | undefined;
-	private pollGen = 0;
-	private tickTimer: ReturnType<typeof setInterval> | undefined;
-	private readyResult: { text: string; name: string; took: string } | null = null;
-	private readonly localErrors: Job[] = [];
+
+	// Remote mode state
+	private remotePollGen = 0;
+	private remoteTickTimer: ReturnType<typeof setInterval> | undefined;
+	private remoteReadyResult: { text: string; name: string; took: string } | null = null;
+	private remoteTooltip = 'idle';
+	private readonly remoteLocalErrors: Job[] = [];
+
+	// Local mode state
+	private localPollGen = 0;
+	private localTickTimer: ReturnType<typeof setInterval> | undefined;
+	private localReadyResult: { text: string; name: string; took: string } | null = null;
+	private localTooltip = 'idle';
 
 	constructor(
 		@IMainProcessService mainProcessService: IMainProcessService,
@@ -134,11 +165,34 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		super();
 		const requestClient = new RequestChannelClient(mainProcessService.getChannel('realmRunnerRequest'));
 		this.api = new RealmRunnerApi(requestClient);
+		this.localService = ProxyChannel.toService<IRealmRunnerLocalService>(mainProcessService.getChannel(REALM_RUNNER_LOCAL_CHANNEL));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('realmRunner.mode')) {
+				this.refreshStatusBar();
+			}
+		}));
 	}
 
 	override dispose(): void {
-		this.stopTracking();
+		this.stopRemoteTracking();
+		this.stopLocalTracking();
 		super.dispose();
+	}
+
+	private mode(): RunnerMode {
+		return this.configurationService.getValue<string>('realmRunner.mode') === 'local' ? 'local' : 'remote';
+	}
+
+	private localDir(): string {
+		return (this.configurationService.getValue<string>('realmRunner.localDir') ?? '').trim();
+	}
+
+	private localRepo(): string {
+		return (this.configurationService.getValue<string>('realmRunner.localRepo') ?? '').trim();
+	}
+
+	private localTemplate(): string {
+		return (this.configurationService.getValue<string>('realmRunner.localTemplate') ?? '').trim();
 	}
 
 	ensureStatusEntry(): void {
@@ -150,7 +204,7 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 				name: 'Realm Runner',
 				text: BLANK_STATUS,
 				ariaLabel: 'Realm Runner',
-				tooltip: 'idle',
+				tooltip: this.activeTooltip(),
 				command: COMMAND_STATUS_CLICK,
 			},
 			'realmRunner.status',
@@ -159,26 +213,49 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		));
 	}
 
-	private setStatusTooltip(tooltip: string): void {
+	private activeTooltip(): string {
+		return this.mode() === 'local' ? this.localTooltip : this.remoteTooltip;
+	}
+
+	private refreshStatusBar(): void {
 		this.ensureStatusEntry();
 		this.statusEntry?.update({
 			name: 'Realm Runner',
 			text: BLANK_STATUS,
 			ariaLabel: 'Realm Runner',
-			tooltip,
+			tooltip: this.activeTooltip(),
 			command: COMMAND_STATUS_CLICK,
 		});
 	}
 
-	private stopTracking(): void {
-		this.pollGen++;
-		if (this.tickTimer !== undefined) {
-			clearInterval(this.tickTimer);
-			this.tickTimer = undefined;
+	private setModeTooltip(target: RunnerMode, tooltip: string): void {
+		if (target === 'local') {
+			this.localTooltip = tooltip;
+		} else {
+			this.remoteTooltip = tooltip;
+		}
+		if (this.mode() === target) {
+			this.refreshStatusBar();
 		}
 	}
 
-	// --- storage helpers ---
+	private stopRemoteTracking(): void {
+		this.remotePollGen++;
+		if (this.remoteTickTimer !== undefined) {
+			clearInterval(this.remoteTickTimer);
+			this.remoteTickTimer = undefined;
+		}
+	}
+
+	private stopLocalTracking(): void {
+		this.localPollGen++;
+		if (this.localTickTimer !== undefined) {
+			clearInterval(this.localTickTimer);
+			this.localTickTimer = undefined;
+		}
+	}
+
+	// --- remote storage helpers ---
 
 	private linksKey(g: Gateway): string {
 		return `realmRunner.links:${g.server}|${g.user}`;
@@ -232,7 +309,7 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		this.setJson(this.outputsKey(g), next);
 	}
 
-	// --- settings and links ---
+	// --- shared settings helpers ---
 
 	private defaultInstruction(): string {
 		return (this.configurationService.getValue<string>('realmRunner.defaultInstruction') ?? '').trim();
@@ -322,30 +399,49 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		return { name, content: model.getValue() };
 	}
 
-	// --- polling and eager offline-ready caching ---
+	// --- status bar click (mode-isolated) ---
 
 	async copyReadyResult(): Promise<void> {
-		const current = this.readyResult;
+		if (this.mode() === 'local') {
+			const current = this.localReadyResult;
+			if (current) {
+				await this.clipboardService.writeText(current.text);
+				if (this.localReadyResult === current) {
+					this.setModeTooltip('local', `copied (${current.took})`);
+				}
+				return;
+			}
+			const diskText = await this.localService.readOutput(this.localDir()).catch(() => null);
+			if (diskText !== null && this.localTickTimer === undefined) {
+				await this.clipboardService.writeText(diskText);
+				this.setModeTooltip('local', 'copied output.lean');
+			}
+			return;
+		}
+
+		const current = this.remoteReadyResult;
 		if (!current) {
 			return;
 		}
 		await this.clipboardService.writeText(current.text);
-		if (this.readyResult === current) {
-			this.setStatusTooltip(`copied (${current.took})`);
+		if (this.remoteReadyResult === current) {
+			this.setModeTooltip('remote', `copied (${current.took})`);
 		}
 	}
 
+	// --- remote polling & eager offline-ready caching ---
+
 	private async downloadWhenOnline(g: Gateway, itemId: string, gen: number, onRetry: () => void): Promise<string | null> {
-		while (gen === this.pollGen) {
+		while (gen === this.remotePollGen) {
 			try {
 				const text = await this.withLinks(g, l => this.api.download(l, itemId));
-				if (gen !== this.pollGen) {
+				if (gen !== this.remotePollGen) {
 					return null;
 				}
 				this.saveCachedOutput(g, itemId, text);
 				return text;
 			} catch (e) {
-				if (gen !== this.pollGen) {
+				if (gen !== this.remotePollGen) {
 					return null;
 				}
 				if (!isOfflineError(e)) {
@@ -358,9 +454,9 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		return null;
 	}
 
-	private recordLocalError(name: string, reason: string): void {
+	private recordRemoteLocalError(name: string, reason: string): void {
 		const now = Date.now();
-		this.localErrors.unshift({
+		this.remoteLocalErrors.unshift({
 			id: `local-${now}`,
 			names: [name],
 			state: 'failed',
@@ -369,38 +465,38 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 			outputs: [],
 			error: reason,
 		});
-		if (this.localErrors.length > 20) {
-			this.localErrors.length = 20;
+		if (this.remoteLocalErrors.length > 20) {
+			this.remoteLocalErrors.length = 20;
 		}
 	}
 
-	private async sendAndTrack(g: Gateway, name: string, content: string, instruction: string): Promise<void> {
-		this.stopTracking();
-		this.readyResult = null;
-		const gen = this.pollGen;
+	private async sendAndTrackRemote(g: Gateway, name: string, content: string, instruction: string): Promise<void> {
+		this.stopRemoteTracking();
+		this.remoteReadyResult = null;
+		const gen = this.remotePollGen;
 		const started = Date.now();
 		let label = 'sending';
 
 		const render = () => {
-			if (gen !== this.pollGen) {
+			if (gen !== this.remotePollGen) {
 				return;
 			}
-			this.setStatusTooltip(`${label} (${elapsed(started)})`);
+			this.setModeTooltip('remote', `${label} (${elapsed(started)})`);
 		};
 
 		render();
-		this.tickTimer = setInterval(render, 1000);
+		this.remoteTickTimer = setInterval(render, 1000);
 
 		let jobId: string | null = null;
-		while (gen === this.pollGen && !jobId) {
+		while (gen === this.remotePollGen && !jobId) {
 			try {
 				const item = await this.withLinks(g, l => this.api.sendFile(l, name, content, instruction));
-				if (gen !== this.pollGen) {
+				if (gen !== this.remotePollGen) {
 					return;
 				}
 				jobId = item.id;
 			} catch (e) {
-				if (gen !== this.pollGen) {
+				if (gen !== this.remotePollGen) {
 					return;
 				}
 				if (isOfflineError(e)) {
@@ -409,28 +505,28 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 					await sleep(5000);
 					continue;
 				}
-				this.stopTracking();
-				this.readyResult = null;
+				this.stopRemoteTracking();
+				this.remoteReadyResult = null;
 				const reason = e instanceof Error ? e.message.trim() : String(e).trim();
 				if (reason) {
-					this.setStatusTooltip(`error: ${reason}`);
-					this.recordLocalError(name, reason);
+					this.setModeTooltip('remote', `error: ${reason}`);
+					this.recordRemoteLocalError(name, reason);
 				} else {
-					this.setStatusTooltip('idle');
+					this.setModeTooltip('remote', 'idle');
 				}
 				return;
 			}
 		}
 
-		if (gen !== this.pollGen || !jobId) {
+		if (gen !== this.remotePollGen || !jobId) {
 			return;
 		}
 		label = 'sent';
 		render();
 
-		while (gen === this.pollGen) {
+		while (gen === this.remotePollGen) {
 			const s = await this.api.status(g, 5000).catch(() => null);
-			if (gen !== this.pollGen) {
+			if (gen !== this.remotePollGen) {
 				return;
 			}
 			if (s) {
@@ -447,27 +543,27 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 							label = 'offline — retrying download';
 							render();
 						});
-						if (gen !== this.pollGen || text === null) {
+						if (gen !== this.remotePollGen || text === null) {
 							return;
 						}
-						this.stopTracking();
+						this.stopRemoteTracking();
 						const took = elapsed(started);
-						this.readyResult = { text, name: out.name, took };
-						this.setStatusTooltip(`completed — ready to copy (${took})`);
+						this.remoteReadyResult = { text, name: out.name, took };
+						this.setModeTooltip('remote', `completed — ready to copy (${took})`);
 					} catch (e) {
-						if (gen !== this.pollGen) {
+						if (gen !== this.remotePollGen) {
 							return;
 						}
-						this.stopTracking();
-						this.readyResult = null;
+						this.stopRemoteTracking();
+						this.remoteReadyResult = null;
 						const reason = e instanceof Error ? e.message.trim() : String(e).trim();
-						this.setStatusTooltip(reason ? `error: ${reason}` : 'error');
+						this.setModeTooltip('remote', reason ? `error: ${reason}` : 'error');
 					}
 				} else {
-					this.stopTracking();
-					this.readyResult = null;
+					this.stopRemoteTracking();
+					this.remoteReadyResult = null;
 					const reason = j.error?.trim();
-					this.setStatusTooltip(reason ? `error: ${reason}` : 'error');
+					this.setModeTooltip('remote', reason ? `error: ${reason}` : 'error');
 				}
 				return;
 			}
@@ -477,7 +573,153 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		}
 	}
 
+	// --- local runner polling & setup ---
+
+	async setupLocal(): Promise<void> {
+		this.stopLocalTracking();
+		const gen = this.localPollGen;
+		const started = Date.now();
+		let stage = 'setting up';
+
+		const render = () => {
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			this.setModeTooltip('local', `${stage} (${elapsed(started)})`);
+		};
+
+		render();
+		this.localTickTimer = setInterval(render, 1000);
+
+		try {
+			await this.localService.setup({
+				localDir: this.localDir() || undefined,
+				repoUrl: this.localRepo() || undefined,
+				templateName: this.localTemplate() || undefined,
+			});
+		} catch (e) {
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			this.stopLocalTracking();
+			const reason = e instanceof Error ? e.message.trim() : String(e).trim();
+			this.setModeTooltip('local', reason ? `error: ${reason}` : 'error');
+			return;
+		}
+
+		while (gen === this.localPollGen) {
+			await sleep(1500);
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			const st = await this.localService.getStatus(this.localDir()).catch(() => null);
+			if (gen !== this.localPollGen || !st) {
+				continue;
+			}
+			if (st.settingUp) {
+				stage = st.setupStage ? `setup: ${st.setupStage}` : 'setting up';
+				render();
+				continue;
+			}
+			this.stopLocalTracking();
+			if (st.setupError) {
+				this.setModeTooltip('local', `error: ${st.setupError}`);
+			} else if (st.initialized) {
+				this.setModeTooltip('local', `setup complete (${elapsed(started)})`);
+			} else {
+				this.setModeTooltip('local', 'idle');
+			}
+			return;
+		}
+	}
+
+	private async sendAndTrackLocal(name: string, content: string, instruction: string): Promise<void> {
+		this.stopLocalTracking();
+		this.localReadyResult = null;
+		const gen = this.localPollGen;
+		const started = Date.now();
+		let label = 'working';
+
+		const render = () => {
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			this.setModeTooltip('local', `${label} (${elapsed(started)})`);
+		};
+
+		render();
+		this.localTickTimer = setInterval(render, 1000);
+
+		const p = this.prefs();
+		let job: ILocalJob;
+		try {
+			job = await this.localService.sendFile({
+				localDir: this.localDir() || undefined,
+				fileName: name,
+				content,
+				instruction,
+				agent: p.agent,
+				model: p.model,
+			});
+		} catch (e) {
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			this.stopLocalTracking();
+			this.localReadyResult = null;
+			const reason = e instanceof Error ? e.message.trim() : String(e).trim();
+			this.setModeTooltip('local', reason ? `error: ${reason}` : 'error');
+			return;
+		}
+
+		while (gen === this.localPollGen) {
+			await sleep(1500);
+			if (gen !== this.localPollGen) {
+				return;
+			}
+			const st = await this.localService.getStatus(this.localDir()).catch(() => null);
+			if (gen !== this.localPollGen || !st) {
+				continue;
+			}
+			const cur = st.jobs.find(j => j.id === job.id) ?? (st.activeJob?.id === job.id ? st.activeJob : undefined);
+			if (!cur) {
+				continue;
+			}
+			if (cur.state === 'done') {
+				const text = await this.localService.readOutput(this.localDir(), cur.id).catch(() => null);
+				if (gen !== this.localPollGen) {
+					return;
+				}
+				this.stopLocalTracking();
+				const took = elapsed(started);
+				if (text !== null) {
+					this.localReadyResult = { text, name: cur.name, took };
+					this.setModeTooltip('local', `completed — ready to copy (${took})`);
+				} else {
+					this.localReadyResult = null;
+					this.setModeTooltip('local', 'error: output.lean missing');
+				}
+				return;
+			}
+			if (cur.state === 'failed') {
+				this.stopLocalTracking();
+				this.localReadyResult = null;
+				const reason = cur.error?.trim();
+				this.setModeTooltip('local', reason ? `error: ${reason}` : 'error');
+				return;
+			}
+			label = cur.state === 'waiting_connection' ? 'waiting for connection' : 'working';
+			render();
+		}
+	}
+
 	// --- commands ---
+
+	async toggleMode(): Promise<void> {
+		const next: RunnerMode = this.mode() === 'local' ? 'remote' : 'local';
+		await this.configurationService.updateValue('realmRunner.mode', next, ConfigurationTarget.USER);
+		this.refreshStatusBar();
+	}
 
 	async setAccessKey(): Promise<boolean> {
 		const key = await this.quickInputService.input({
@@ -494,6 +736,70 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 	}
 
 	async menu(): Promise<void> {
+		const isLocal = this.mode() === 'local';
+		const file = this.activeFile();
+		const p = this.prefs();
+
+		if (isLocal) {
+			const st = await this.localService.getStatus(this.localDir()).catch(() => null);
+			const stateLabel = !st
+				? 'local'
+				: st.settingUp
+					? `local · ${st.setupStage ?? 'setting up'}`
+					: !st.initialized
+						? 'local · run Setup locally'
+						: st.activeJob
+							? `local · ${st.activeJob.state === 'waiting_connection' ? 'waiting for connection' : 'working'}`
+							: `local · ready${st.jobs[0] ? ` · last job ${st.jobs[0].state}` : ''}`;
+			const jobCount = st?.jobs.length ?? 0;
+			const items: (IQuickPickItem & { run: () => Promise<unknown> })[] = [
+				{
+					label: '$(cloud-upload) Send current file',
+					description: file ? file.name : 'no file open',
+					run: () => this.sendFile(),
+				},
+				{ label: '$(clippy) Copy latest result', description: 'from local output.lean', run: () => this.copyLatest() },
+				{
+					label: '$(history) Outputs',
+					description: jobCount ? `${jobCount} recent` : 'none yet',
+					run: () => this.showOutputs(),
+				},
+				{
+					label: '$(arrow-swap) Mode: Local',
+					description: 'switch to Remote',
+					run: () => this.toggleMode(),
+				},
+				{
+					label: '$(cloud-download) Setup locally',
+					description: st?.initialized ? 'installed (re-sync)' : 'fetch Lean project, Mathlib & references',
+					run: () => this.setupLocal(),
+				},
+				{ label: `$(hubot) Agent: ${NAMES[p.agent]}`, description: 'switch', run: () => this.chooseAgent() },
+				{ label: `$(symbol-enum) Model: ${p.model || 'default'}`, description: 'choose', run: () => this.chooseModel() },
+				{
+					label: '$(edit) Default instruction',
+					description: this.defaultInstruction() ? 'yours' : 'default',
+					run: () => this.editInstruction(),
+				},
+				{
+					label: `$(comment) Ask for prompt details: ${this.askForInstruction() ? 'On' : 'Off'}`,
+					description: 'toggle',
+					run: () => this.toggleAskInstruction(),
+				},
+				{ label: '$(trash) Reset session', description: 'wipe session copy, output.lean & agent history', run: () => this.resetOutbox() },
+				{
+					label: '$(gear) Settings',
+					run: () => this.commandService.executeCommand('workbench.action.openSettings', 'realmRunner'),
+				},
+			];
+			const pick = await this.quickInputService.pick(items, { title: `Realm Runner · ${stateLabel}` });
+			if (pick) {
+				await pick.run();
+			}
+			return;
+		}
+
+		// Remote mode menu
 		const g = await this.gateway(false).catch(() => null);
 		let state = 'set your user name';
 		let fetchedJobs: Job[] | undefined;
@@ -510,9 +816,7 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 					return `${g.user} · ${e instanceof ApiError && e.status === 401 ? 'needs access key' : 'offline'}`;
 				});
 		}
-		const file = this.activeFile();
-		const p = this.prefs();
-		const jobCount = (fetchedJobs?.length ?? 0) + this.localErrors.length;
+		const jobCount = (fetchedJobs?.length ?? 0) + this.remoteLocalErrors.length;
 		const items: (IQuickPickItem & { run: () => Promise<unknown> })[] = [
 			{
 				label: '$(cloud-upload) Send current file',
@@ -524,6 +828,16 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 				label: '$(history) Outputs',
 				description: jobCount ? `${jobCount} recent` : 'none yet',
 				run: () => this.showOutputs(g ?? undefined, fetchedJobs),
+			},
+			{
+				label: '$(arrow-swap) Mode: Remote',
+				description: 'switch to Local',
+				run: () => this.toggleMode(),
+			},
+			{
+				label: '$(cloud-download) Setup locally',
+				description: 'fetch Lean project, Mathlib & references',
+				run: () => this.setupLocal(),
 			},
 			{ label: `$(hubot) Agent: ${NAMES[p.agent]}`, description: 'switch', run: () => this.chooseAgent() },
 			{ label: `$(symbol-enum) Model: ${p.model || 'server default'}`, description: 'choose', run: () => this.chooseModel() },
@@ -555,13 +869,14 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		if (!file) {
 			return;
 		}
-		const g = await this.gateway();
+		const isLocal = this.mode() === 'local';
+		const g = isLocal ? null : await this.gateway();
 		const mine = this.defaultInstruction();
 		let instruction = mine;
 		if (this.askForInstruction()) {
 			const typed = await this.quickInputService.input({
-				title: `Send ${file.name} to ${NAMES[this.prefs().agent]}`,
-				prompt: `Instruction for this file (optional). Empty: ${mine ? 'your default instruction' : 'the server\'s default instruction'}.`,
+				title: `Send ${file.name} to ${NAMES[this.prefs().agent]}${isLocal ? ' (Local)' : ''}`,
+				prompt: `Instruction for this file (optional). Empty: ${mine ? 'your default instruction' : 'the default instruction'}.`,
 				placeHolder: mine ? mine.split('\n')[0].slice(0, 100) : 'Fill in every sorry',
 				ignoreFocusLost: true,
 			});
@@ -570,7 +885,11 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 			}
 			instruction = typed.trim() || mine;
 		}
-		void this.sendAndTrack(g, file.name, file.content, instruction);
+		if (isLocal) {
+			void this.sendAndTrackLocal(file.name, file.content, instruction);
+		} else if (g) {
+			void this.sendAndTrackRemote(g, file.name, file.content, instruction);
+		}
 	}
 
 	async toggleAskInstruction(): Promise<void> {
@@ -579,9 +898,14 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 
 	async editInstruction(): Promise<void> {
 		if (!this.defaultInstruction()) {
-			const g = await this.gateway();
-			const info = await this.withKey(g, () => this.api.serverInfo(g));
-			await this.configurationService.updateValue('realmRunner.defaultInstruction', info.prompt, ConfigurationTarget.USER);
+			if (this.mode() === 'local') {
+				const st = await this.localService.getStatus(this.localDir());
+				await this.configurationService.updateValue('realmRunner.defaultInstruction', st.defaultPrompt, ConfigurationTarget.USER);
+			} else {
+				const g = await this.gateway();
+				const info = await this.withKey(g, () => this.api.serverInfo(g));
+				await this.configurationService.updateValue('realmRunner.defaultInstruction', info.prompt, ConfigurationTarget.USER);
+			}
 		}
 		await this.commandService.executeCommand('workbench.action.openSettings', 'realmRunner.defaultInstruction');
 	}
@@ -593,8 +917,10 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 	}
 
 	async chooseAgent(): Promise<void> {
-		const g = await this.gateway();
-		const list = await this.serverAgents(g);
+		const isLocal = this.mode() === 'local';
+		const list: AgentInfo[] = isLocal
+			? (await this.localService.listAgents(this.localDir())).map(a => ({ id: a.id, name: a.name, models: [...a.models], default: a.default, error: a.error }))
+			: await this.serverAgents(await this.gateway());
 		const current = this.prefs().agent;
 		const pick = await this.quickInputService.pick(
 			list.map(a => ({
@@ -614,15 +940,21 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 	}
 
 	async chooseModel(known?: AgentInfo): Promise<void> {
-		const g = await this.gateway();
-		const agent = known ?? (await this.serverAgents(g)).find(a => a.id === this.prefs().agent);
+		const isLocal = this.mode() === 'local';
+		const g = isLocal ? null : await this.gateway();
+		const list: AgentInfo[] = known
+			? [known]
+			: isLocal
+				? (await this.localService.listAgents(this.localDir())).map(a => ({ id: a.id, name: a.name, models: [...a.models], default: a.default, error: a.error }))
+				: await this.serverAgents(g!);
+		const agent = known ?? list.find(a => a.id === this.prefs().agent);
 		if (!agent || !agent.models.length) {
 			return;
 		}
 		const current = this.configurationService.getValue<string>(`realmRunner.${agent.id}Model`) ?? '';
 		const pick = await this.quickInputService.pick(
 			[
-				{ label: 'Server default', description: [agent.default, current ? '' : 'current'].filter(Boolean).join(' · '), model: '' },
+				{ label: isLocal ? 'Default' : 'Server default', description: [agent.default, current ? '' : 'current'].filter(Boolean).join(' · '), model: '' },
 				...agent.models.map(m => ({
 					label: m,
 					description: [m === current ? 'current' : '', m.endsWith('-free') ? 'free' : ''].filter(Boolean).join(' · '),
@@ -636,10 +968,57 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		}
 		await this.configurationService.updateValue(`realmRunner.${agent.id}Model`, pick.model, ConfigurationTarget.USER);
 		await this.configurationService.updateValue('realmRunner.agent', agent.id, ConfigurationTarget.USER);
-		await this.links(g, true);
+		if (g) {
+			await this.links(g, true);
+		}
 	}
 
 	async showOutputs(knownGateway?: Gateway, knownJobs?: Job[]): Promise<void> {
+		if (this.mode() === 'local') {
+			const st = await this.localService.getStatus(this.localDir());
+			const all = [...st.jobs].sort((a, b) => b.created - a.created);
+			if (!all.length) {
+				await this.quickInputService.pick([{ label: 'No local outputs yet' }], { title: 'Realm Runner (Local): Outputs' });
+				return;
+			}
+			const items: (IQuickPickItem & { job: ILocalJob })[] = all.map(job => {
+				const when = formatTime(job.finished ?? job.created);
+				const stateTag = job.state === 'waiting_connection' ? 'waiting for connection' : job.state === 'running' ? 'working' : '';
+				const description = [stateTag, when, job.id].filter(Boolean).join(' · ');
+				const detail = job.state === 'failed' && job.error ? job.error.replace(/\s+/g, ' ').trim().slice(0, 140) : undefined;
+				return { label: `${localJobIcon(job)} ${job.name}`, description, detail, job };
+			});
+			const pick = await this.quickInputService.pick(items, {
+				title: 'Realm Runner (Local): Outputs (click to copy)',
+				matchOnDescription: true,
+				matchOnDetail: true,
+			});
+			if (!pick) {
+				return;
+			}
+			const { job } = pick;
+			if (job.state === 'running' || job.state === 'waiting_connection') {
+				return;
+			}
+			if (job.state === 'done') {
+				const text = await this.localService.readOutput(this.localDir(), job.id);
+				if (text !== null) {
+					await this.clipboardService.writeText(text);
+					if (this.localTickTimer === undefined) {
+						this.setModeTooltip('local', `copied ${job.name}`);
+					}
+				}
+			} else {
+				const msg = job.error?.trim() ? `error: ${job.error.trim()}` : 'error';
+				await this.clipboardService.writeText(msg);
+				if (this.localTickTimer === undefined) {
+					this.setModeTooltip('local', 'copied error');
+				}
+			}
+			return;
+		}
+
+		// Remote mode outputs
 		const g = knownGateway ?? (await this.gateway());
 		let remoteJobs: Job[];
 		if (knownJobs) {
@@ -652,7 +1031,7 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 				remoteJobs = this.getCachedJobs(g);
 			}
 		}
-		const all = [...remoteJobs, ...this.localErrors].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+		const all = [...remoteJobs, ...this.remoteLocalErrors].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 		if (!all.length) {
 			await this.quickInputService.pick([{ label: 'No outputs yet' }], { title: 'Realm Runner: Outputs' });
 			return;
@@ -665,7 +1044,7 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 			const description = [stateTag, when, job.id].filter(Boolean).join(' · ');
 			const failed = job.state === 'failed' || (job.state === 'done' && !out);
 			const detail = failed && job.error ? job.error.replace(/\s+/g, ' ').trim().slice(0, 140) : undefined;
-			return { label: `${jobIcon(job)} ${name}`, description, detail, job };
+			return { label: `${remoteJobIcon(job)} ${name}`, description, detail, job };
 		});
 		const pick = await this.quickInputService.pick(items, {
 			title: 'Realm Runner: Outputs (click to copy)',
@@ -687,19 +1066,30 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 				this.saveCachedOutput(g, out.id, text);
 			}
 			await this.clipboardService.writeText(text);
-			if (this.tickTimer === undefined) {
-				this.setStatusTooltip(`copied ${out.name}`);
+			if (this.remoteTickTimer === undefined) {
+				this.setModeTooltip('remote', `copied ${out.name}`);
 			}
 		} else {
 			const msg = job.error?.trim() ? `error: ${job.error.trim()}` : 'error';
 			await this.clipboardService.writeText(msg);
-			if (this.tickTimer === undefined) {
-				this.setStatusTooltip('copied error');
+			if (this.remoteTickTimer === undefined) {
+				this.setModeTooltip('remote', 'copied error');
 			}
 		}
 	}
 
 	async copyLatest(): Promise<void> {
+		if (this.mode() === 'local') {
+			const text = await this.localService.readOutput(this.localDir());
+			if (text !== null) {
+				await this.clipboardService.writeText(text);
+				if (this.localTickTimer === undefined) {
+					this.setModeTooltip('local', 'copied output.lean');
+				}
+			}
+			return;
+		}
+
 		const g = await this.gateway();
 		try {
 			const item = await this.withLinks(g, l => this.api.latestResult(l));
@@ -711,8 +1101,8 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 			await this.clipboardService.writeText(text);
 			return;
 		} catch {
-			if (this.readyResult) {
-				await this.clipboardService.writeText(this.readyResult.text);
+			if (this.remoteReadyResult) {
+				await this.clipboardService.writeText(this.remoteReadyResult.text);
 				return;
 			}
 			for (const job of this.getCachedJobs(g)) {
@@ -730,6 +1120,24 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 	}
 
 	async resetOutbox(): Promise<void> {
+		if (this.mode() === 'local') {
+			const pick = await this.quickInputService.pick(
+				[
+					{ label: 'Cancel' },
+					{ label: 'Reset', description: 'Wipes the local session copy, output.lean, and its agy/opencode conversation history, then makes a fresh copy with cached Mathlib' },
+				],
+				{ title: 'Reset local session?' },
+			);
+			if (pick?.label !== 'Reset') {
+				return;
+			}
+			this.stopLocalTracking();
+			this.localReadyResult = null;
+			await this.localService.resetSession(this.localDir());
+			this.setModeTooltip('local', 'idle');
+			return;
+		}
+
 		const g = await this.gateway();
 		const pick = await this.quickInputService.pick(
 			[
@@ -745,10 +1153,10 @@ class RealmRunnerService extends Disposable implements IRealmRunnerService {
 		this.setJson(this.linksKey(g), { ...fresh, prefs: JSON.stringify(this.prefs()) });
 		this.storageService.remove(this.jobsKey(g), StorageScope.APPLICATION);
 		this.storageService.remove(this.outputsKey(g), StorageScope.APPLICATION);
-		this.stopTracking();
-		this.readyResult = null;
-		this.localErrors.length = 0;
-		this.setStatusTooltip('idle');
+		this.stopRemoteTracking();
+		this.remoteReadyResult = null;
+		this.remoteLocalErrors.length = 0;
+		this.setModeTooltip('remote', 'idle');
 	}
 }
 
@@ -792,6 +1200,35 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	title: localize('realmRunner.config.title', 'Realm Runner'),
 	type: 'object',
 	properties: {
+		'realmRunner.mode': {
+			type: 'string',
+			enum: ['remote', 'local'],
+			enumDescriptions: [
+				localize('realmRunner.mode.remote', 'Send jobs to your remote n8n/realm server.'),
+				localize('realmRunner.mode.local', 'Run agy or opencode locally in a cached Lean session copy.'),
+			],
+			default: 'remote',
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('realmRunner.mode', 'Whether Realm Runner runs jobs on the remote server or locally via your installed agy/opencode CLI.'),
+		},
+		'realmRunner.localDir': {
+			type: 'string',
+			default: '',
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('realmRunner.localDir', 'Local data folder holding template/, session/, and output.lean. Empty: OS app-data default.'),
+		},
+		'realmRunner.localRepo': {
+			type: 'string',
+			default: 'git@github.com:MaxNoragami/realm-runner.git',
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('realmRunner.localRepo', 'Git URL or local path used by Setup locally to fetch the Lean template and References.'),
+		},
+		'realmRunner.localTemplate': {
+			type: 'string',
+			default: 'acm-midterm2',
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('realmRunner.localTemplate', 'Template folder name under templates/ fetched by Setup locally.'),
+		},
 		'realmRunner.server': {
 			type: 'string',
 			default: 'http://localhost:5678',
@@ -802,7 +1239,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'string',
 			default: '',
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('realmRunner.user', 'Your user name (a-z 0-9 _ -). Each user has their own outbox.'),
+			description: localize('realmRunner.user', 'Your user name (a-z 0-9 _ -). Each user has their own outbox (Remote mode only).'),
 		},
 		'realmRunner.agent': {
 			type: 'string',
@@ -819,26 +1256,26 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'string',
 			default: '',
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('realmRunner.agyModel', 'agy model, e.g. gemini-4-hydrogen-high. Empty: the server\'s default. Pick from the server\'s list with Realm Runner: Choose Model.'),
+			description: localize('realmRunner.agyModel', 'agy model, e.g. gemini-4-neon-high. Empty: default. Pick from the list with Realm Runner: Choose Model.'),
 		},
 		'realmRunner.opencodeModel': {
 			type: 'string',
 			default: '',
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('realmRunner.opencodeModel', 'opencode model, e.g. opencode/deepseek-v4.1-flash-free. Empty: the server\'s default. Pick from the server\'s list with Realm Runner: Choose Model.'),
+			description: localize('realmRunner.opencodeModel', 'opencode model, e.g. opencode/deepseek-v4.1-flash-free. Empty: default. Pick from the list with Realm Runner: Choose Model.'),
 		},
 		'realmRunner.defaultInstruction': {
 			type: 'string',
 			default: '',
 			editPresentation: EditPresentationTypes.Multiline,
 			scope: ConfigurationScope.APPLICATION,
-			markdownDescription: localize('realmRunner.defaultInstruction', 'The instruction your jobs get when you send a file without typing one. Empty: the server\'s default (`DEFAULT_PROMPT`).'),
+			markdownDescription: localize('realmRunner.defaultInstruction', 'The instruction your jobs get when you send a file without typing one. Empty: the default (`DEFAULT_PROMPT`).'),
 		},
 		'realmRunner.askForInstruction': {
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('realmRunner.askForInstruction', 'Ask for additional prompt details each time you send a file. Off by default (sends immediately using your default instruction or the server\'s default).'),
+			description: localize('realmRunner.askForInstruction', 'Ask for additional prompt details each time you send a file. Off by default (sends immediately using your default instruction or the default).'),
 		},
 	},
 });
@@ -927,11 +1364,43 @@ registerAction2(class RealmRunnerOutputsAction extends Action2 {
 	}
 });
 
+registerAction2(class RealmRunnerToggleModeAction extends Action2 {
+	constructor() {
+		super({
+			id: COMMAND_TOGGLE_MODE,
+			title: localize2('realmRunner.toggleMode', 'Toggle Remote / Local Mode'),
+			category: REALM_CATEGORY,
+			f1: true,
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		const service = accessor.get(IRealmRunnerService);
+		return runQuietly(() => service.toggleMode());
+	}
+});
+
+registerAction2(class RealmRunnerSetupLocalAction extends Action2 {
+	constructor() {
+		super({
+			id: COMMAND_SETUP_LOCAL,
+			title: localize2('realmRunner.setupLocal', 'Setup Locally'),
+			category: REALM_CATEGORY,
+			f1: true,
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		const service = accessor.get(IRealmRunnerService);
+		return runQuietly(() => service.setupLocal());
+	}
+});
+
 registerAction2(class RealmRunnerResetOutboxAction extends Action2 {
 	constructor() {
 		super({
 			id: COMMAND_RESET_OUTBOX,
-			title: localize2('realmRunner.resetOutbox', 'Reset Outbox'),
+			title: localize2('realmRunner.resetOutbox', 'Reset Outbox / Local Session'),
 			category: REALM_CATEGORY,
 			f1: true,
 		});

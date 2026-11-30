@@ -77,6 +77,8 @@ import { MeteredConnectionMainService } from '../../platform/meteredConnection/e
 import { IProductService } from '../../platform/product/common/productService.js';
 import { IRequestService } from '../../platform/request/common/request.js';
 import { RequestChannel } from '../../platform/request/common/requestIpc.js';
+import { REALM_RUNNER_LOCAL_CHANNEL } from '../../platform/realmRunner/common/realmRunnerLocal.js';
+import { RealmRunnerLocalMainService } from '../../platform/realmRunner/electron-main/realmRunnerLocalMainService.js';
 import { getRemoteAuthority } from '../../platform/remote/common/remoteHosts.js';
 import { SharedProcess } from '../../platform/sharedProcess/electron-main/sharedProcess.js';
 import { ISignService } from '../../platform/sign/common/sign.js';
@@ -1551,9 +1553,11 @@ export class CodeApplication extends Disposable {
 		const utilityProcessWorkerChannel = ProxyChannel.fromService(accessor.get(IUtilityProcessWorkerMainService), disposables);
 		mainProcessElectronServer.registerChannel(ipcUtilityProcessWorkerChannelName, utilityProcessWorkerChannel);
 
-		// Realm Runner main-process HTTP channel
+		// Realm Runner main-process HTTP & local CLI channels
 		const realmRunnerRequestChannel = new RequestChannel(accessor.get(IRequestService));
 		mainProcessElectronServer.registerChannel('realmRunnerRequest', realmRunnerRequestChannel);
+		const realmRunnerLocalService = this._register(new RealmRunnerLocalMainService());
+		mainProcessElectronServer.registerChannel(REALM_RUNNER_LOCAL_CHANNEL, ProxyChannel.fromService(realmRunnerLocalService, disposables));
 	}
 
 	private async openFirstWindow(accessor: ServicesAccessor, initialProtocolUrls: IInitialProtocolUrls | undefined): Promise<ICodeWindow[]> {
