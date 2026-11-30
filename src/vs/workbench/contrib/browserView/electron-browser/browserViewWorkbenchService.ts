@@ -212,7 +212,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			) {
 				this.notificationService.info(localize('browser.networkFilteringEnabled', "Agent access to browser tabs was revoked because network filtering was enabled."));
 			}
-			if (e.affectsConfiguration(BrowserMaxHistoryEntriesSettingId) || e.affectsConfiguration(BrowserUserAgentSettingId) || e.affectsConfiguration(BrowserRemoteProxyEnabledSettingId)) {
+			if (e.affectsConfiguration(BrowserMaxHistoryEntriesSettingId) || e.affectsConfiguration(BrowserUserAgentSettingId) || e.affectsConfiguration(BrowserRemoteProxyEnabledSettingId) || e.affectsConfiguration('workbench.miniBrowser.darkMode')) {
 				void this._updateWindowConfiguration();
 			}
 		}));
@@ -983,6 +983,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			theme: this._getTheme(),
 			keybindings: this._getKeybindings(),
 			miniBrowserToggleDispatchChords: this._getMiniBrowserToggleDispatchChords(),
+			miniBrowserDarkMode: this.configurationService.getValue<boolean>('workbench.miniBrowser.darkMode') !== false,
 			aiFeaturesDisabled: !this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled),
 			userAgent: this._getUserAgent(),
 			maxHistoryEntries: this.configurationService.getValue<number>(BrowserMaxHistoryEntriesSettingId),

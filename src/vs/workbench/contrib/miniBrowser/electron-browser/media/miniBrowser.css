@@ -35,6 +35,41 @@
 	user-select: none;
 }
 
+.mini-browser-floating-window.dark-mode {
+	background-color: #1e1e1e;
+	color: #cccccc;
+	border-color: #3c3c3c;
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-header {
+	background-color: #252526;
+	border-bottom-color: #3c3c3c;
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-nav-button {
+	color: #cccccc;
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-nav-button:hover:not(:disabled) {
+	background-color: rgba(255, 255, 255, 0.1);
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-url-input {
+	background-color: #3c3c3c;
+	color: #e4e4e4;
+	border-color: #4a4a4a;
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-url-input::placeholder {
+	color: #9e9e9e;
+}
+
+.mini-browser-floating-window.dark-mode .mini-browser-viewport,
+.mini-browser-floating-window.dark-mode .mini-browser-error-overlay {
+	background-color: #1e1e1e;
+	color: #cccccc;
+}
+
 /* Header / drag bar */
 .mini-browser-header {
 	position: relative;

@@ -36,6 +36,7 @@ import {
 	IMiniBrowserBounds,
 	IMiniBrowserService,
 	MiniBrowserCommandId,
+	MiniBrowserDarkModeSettingId,
 	MiniBrowserHomeUrlSettingId,
 	MiniBrowserResizeDirection,
 	normalizeMiniBrowserInput,
@@ -125,6 +126,11 @@ export class MiniBrowserService extends Disposable implements IMiniBrowserServic
 		this._preferredBounds = this._loadSavedBounds();
 
 		this._register(this.keybindingService.onDidUpdateKeybindings(() => this._updateHideTooltip()));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(MiniBrowserDarkModeSettingId)) {
+				this._updateDarkModeClass();
+			}
+		}));
 	}
 
 	async toggle(): Promise<void> {
@@ -435,9 +441,15 @@ export class MiniBrowserService extends Disposable implements IMiniBrowserServic
 		this._errorDetail = errorDetail;
 		this._host = host;
 
+		this._updateDarkModeClass();
 		this._updateHideTooltip();
 		this._updateToolbarState();
 		return true;
+	}
+
+	private _updateDarkModeClass(): void {
+		const darkMode = this.configurationService.getValue<boolean>(MiniBrowserDarkModeSettingId) !== false;
+		this._root?.classList.toggle('dark-mode', darkMode);
 	}
 
 	private _createNavButton(icon: ThemeIcon, tooltip: string | undefined, onClick: () => void, extraClass?: string): HTMLButtonElement {

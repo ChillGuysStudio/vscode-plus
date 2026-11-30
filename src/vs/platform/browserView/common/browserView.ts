@@ -166,6 +166,11 @@ export interface IBrowserViewWindowConfiguration {
 	 * cannot swallow toggle shortcuts.
 	 */
 	readonly miniBrowserToggleDispatchChords?: readonly string[];
+	/**
+	 * Whether mini browser views render webpages in dark mode (`prefers-color-scheme: dark`
+	 * plus Chromium's automatic dark mode for light-only pages). Defaults to `true`.
+	 */
+	readonly miniBrowserDarkMode?: boolean;
 
 	/** Whether AI features are disabled for this window. */
 	readonly aiFeaturesDisabled?: boolean;

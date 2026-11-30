@@ -24,6 +24,7 @@ import {
 	IMiniBrowserService,
 	MiniBrowserActionCategory,
 	MiniBrowserCommandId,
+	MiniBrowserDarkModeSettingId,
 	MiniBrowserHomeUrlSettingId,
 	MiniBrowserShowStatusBarSettingId,
 } from '../common/miniBrowser.js';
@@ -46,6 +47,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			description: localize('miniBrowser.showStatusBarItem.description', "Controls whether a compact toggle icon for the built-in Mini Browser is shown in the status bar."),
+			scope: ConfigurationScope.APPLICATION,
+		},
+		[MiniBrowserDarkModeSettingId]: {
+			type: 'boolean',
+			default: true,
+			description: localize('miniBrowser.darkMode.description', "Controls whether the built-in Mini Browser renders webpages and chrome in dark mode."),
 			scope: ConfigurationScope.APPLICATION,
 		}
 	}

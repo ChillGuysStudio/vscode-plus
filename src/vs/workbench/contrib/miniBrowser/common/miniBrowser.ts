@@ -27,6 +27,7 @@ export enum MiniBrowserCommandId {
 
 export const MiniBrowserHomeUrlSettingId = 'workbench.miniBrowser.homeUrl';
 export const MiniBrowserShowStatusBarSettingId = 'workbench.miniBrowser.showStatusBarItem';
+export const MiniBrowserDarkModeSettingId = 'workbench.miniBrowser.darkMode';
 
 export const DEFAULT_MINI_BROWSER_HOME_URL = 'https://www.google.com/';
 

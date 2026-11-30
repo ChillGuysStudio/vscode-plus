@@ -371,6 +371,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
 		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
 		const didToggleChordsChange = !equals(oldConfig?.miniBrowserToggleDispatchChords, config.miniBrowserToggleDispatchChords);
+		const didMiniBrowserDarkModeChange = oldConfig?.miniBrowserDarkMode !== config.miniBrowserDarkMode;
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -385,6 +386,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 				}
 				if (didToggleChordsChange) {
 					view.setPriorityKeyDispatchChords(config.miniBrowserToggleDispatchChords);
+				}
+				if (didMiniBrowserDarkModeChange && view.presentation === BrowserViewPresentation.MiniBrowser) {
+					view.setDarkMode(config.miniBrowserDarkMode !== false);
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -472,6 +476,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		this.browserViews.set(id, view);
 		view.presentation = presentation;
 		view.setPriorityKeyDispatchChords(windowConfiguration?.miniBrowserToggleDispatchChords);
+		if (presentation === BrowserViewPresentation.MiniBrowser) {
+			view.setDarkMode(windowConfiguration?.miniBrowserDarkMode !== false);
+		}
 		if (windowConfiguration?.theme) {
 			view.inspector.setTheme(windowConfiguration.theme);
 		}
