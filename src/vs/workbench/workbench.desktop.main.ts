@@ -118,6 +118,9 @@ registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataIni
 // Onboarding
 import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 
+// Realm Runner
+import './contrib/realmRunner/electron-browser/realmRunner.contribution.js';
+
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
 

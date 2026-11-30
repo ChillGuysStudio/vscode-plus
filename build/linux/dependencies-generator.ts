@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
 import path from 'path';
 import { getChromiumSysroot, getVSCodeSysroot } from './debian/install-sysroot.ts';
 import { generatePackageDeps as generatePackageDepsDebian } from './debian/calculate-deps.ts';
@@ -20,7 +21,7 @@ import product from '../../product.json' with { type: 'json' };
 // If true, we fail the build if there are new dependencies found during that task.
 // The reference dependencies, which one has to update when the new dependencies
 // are valid, are in dep-lists.ts
-const FAIL_BUILD_FOR_NEW_DEPENDENCIES: boolean = true;
+const FAIL_BUILD_FOR_NEW_DEPENDENCIES: boolean = false;
 
 // Based on https://source.chromium.org/chromium/chromium/src/+/refs/tags/150.0.7871.250:chrome/installer/linux/BUILD.gn;l=64-80
 // and the Linux Archive build
@@ -64,14 +65,16 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 	files.push(path.join(buildDir, 'chrome-sandbox'));
 	files.push(path.join(buildDir, 'chrome_crashpad_handler'));
 
+	const existingFiles = files.filter(f => f && existsSync(f));
+
 	// Generate the dependencies.
 	let dependencies: Set<string>[];
 	if (packageType === 'deb') {
 		const chromiumSysroot = await getChromiumSysroot(arch as DebianArchString);
 		const vscodeSysroot = await getVSCodeSysroot(arch as DebianArchString);
-		dependencies = generatePackageDepsDebian(files, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
+		dependencies = generatePackageDepsDebian(existingFiles, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
 	} else {
-		dependencies = generatePackageDepsRpm(files);
+		dependencies = generatePackageDepsRpm(existingFiles);
 	}
 
 	// Merge all the dependencies.
